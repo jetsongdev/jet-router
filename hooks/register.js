@@ -122,6 +122,8 @@ export function registerRouter(on, classify, options = {}) {
       } else {
         inFolder = rules.covers(e.cwd);
         lock.left = lock.session;
+        // The previous turn belongs to the conversation that was left; a branch carries it.
+        if (e.source !== 'fork') previous = undefined;
         // A manual lock follows the person until unlock, also through a
         // conversation that has a lock of its own.
         lock.manual ||= lock.reason === 'manual';
@@ -372,7 +374,9 @@ export function registerRouter(on, classify, options = {}) {
       // The conversation may have changed without a signal, or its record been
       // stored after it was read: make sure "open" still holds for this one.
       if (sends) {
+        const { session } = lock;
         await recheckLock($, lock, inFolder ? 'folder' : null);
+        if (lock.session !== session) previous = undefined; // Changed without a signal.
         if (lock.reason !== null) {
           keepLock($, lock, mode, lock.session);
           invalidate();

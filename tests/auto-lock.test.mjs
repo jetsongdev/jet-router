@@ -607,8 +607,9 @@ test('a conversation that is not locked sends exactly the same with and without 
   assert.deepEqual(withOptions, plain);
   assert.deepEqual(plain.efforts, ['low', 'low', 'low']);
   assert.equal(plain.sent.length, 3);
-  // What a conversation change leaves alone, it keeps: the answer before it is still the context.
-  assert.match(plain.sent[2].context.text, /SECOND_ANSWER_CANARY/);
+  // The answer before the change belongs to the other conversation.
+  assert.match(plain.sent[1].context.text, /FIRST_ANSWER_CANARY/);
+  assert.equal(plain.sent[2].context.source, 'prompt-only');
 });
 
 // Conversations that were locked, by the store: the next process finds them.
@@ -1339,5 +1340,22 @@ test('a fork whose record could not be read at the start stays locked when it is
     const reopened = await launch(m, { id: 'fork-1', source: 'resume', options: LOCK, order });
     assert.equal((await reopened.ask('REOPENED_CANARY')).effort, 'high', order);
     assert.equal(asked(m), 0, order);
+  }
+});
+
+test('the previous turn is sent only within its own conversation: not after /clear or /resume, still after /branch', async () => {
+  for (const [source, carried, signal] of [['clear', false, true], ['resume', false, true], ['fork', true, true], ['clear', false, false]]) {
+    const m = machine();
+    const p = await launch(m, { id: 'conv-1', options: { sendTaskContext: true } });
+    await p.ask('ONE_CANARY', { answer: 'ANSWER_ONE_CANARY' });
+    await p.ask('TWO_CANARY', { answer: 'ANSWER_TWO_CANARY' });
+    assert.match(m.sent.at(-1).context.text, /ANSWER_ONE_CANARY/); // Within the conversation it is.
+    if (signal) await p.switchTo(source, 'conv-2');
+    else p.conv.id = 'conv-2';
+    await p.ask('THREE_CANARY', { answer: 'ANSWER_THREE_CANARY' });
+    assert.equal(m.sent.length, 3);
+    assert.equal(JSON.stringify(m.sent.at(-1)).includes('ANSWER_TWO_CANARY'), carried, `${source} ${signal}`);
+    await p.ask('FOUR_CANARY');
+    assert.match(m.sent.at(-1).context.text, /ANSWER_THREE_CANARY/); // The new conversation has its own.
   }
 });
