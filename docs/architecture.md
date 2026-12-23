@@ -22,6 +22,7 @@ Jev가 코딩 작업을 수행하거나 Claude/Codex 설정을 직접 바꾸는 
 | 실제 effort 변경 | 없음, 원본 요청 객체 그대로 전달 | 없음, effort 제어 API를 호출하지 않음 |
 | 활성화 | 새 세션 off → `/jet-router shadow` | 서버 기본 off → 환경 설정 shadow 후 재시작 |
 | 중지 | `/jet-router off` 또는 lock | hook 비활성화 또는 서버 off 후 재시작 |
+| 자동 잠금 | `lockServers`·`lockFolders`로 조회·폴더를 감지해 대화를 저절로 잠금(0.15.0~) | 없음 |
 
 ## Claude Code: 첫 요청 전에 판정하고 턴 종료 후 표시
 
@@ -66,6 +67,7 @@ sequenceDiagram
 - hook은 판정을 최대 1.5초 기다린다. helper에는 별도로 HTTP 3초/프로세스 4초 제한이 있다.
   늦은 결과를 적용하지 않고, helper가 끝날 때까지 새 외부 분류를 겹쳐 시작하지 않는다.
 - off/lock/세션 변경/턴 무효화 시 오래된 관찰 결과를 버린다.
+- 자동 잠금은 대화별로 저장하고, 보내기 직전에 그 대화의 잠금 기록을 다시 확인한다.
 - 한 턴에 도구 호출이 여러 번 있어도 Jev를 매 모델 요청마다 호출하지 않는다.
 
 예상 메시지의 `medium 유지`는 hook이 전달한 요청 effort를 뜻한다.

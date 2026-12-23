@@ -8,8 +8,11 @@ const deferred = () => { let resolve, reject; const promise = new Promise((r, j)
 function world(provider = async () => choice, now = async () => 10, options = {}, run = async () => { throw new Error('unexpected process'); }) {
   const handlers = new Map(), logs = [], notices = [], sent = [], calls = [];
   let expire;
+  const saved = new Map();
   const $ = {
     plugin: { root: '/plugin with spaces' }, process: { run },
+    session: { id: async () => 'CONVERSATION_1' },
+    store: { get: async key => saved.get(key), set: async (key, value) => { saved.set(key, value); }, delete: async key => { saved.delete(key); } },
     command: { register: async () => {} },
     ui: { status() {}, log(text) { logs.push(text); } },
     clock: { now, sleep: (ms, { signal }) => new Promise((resolve, reject) => {

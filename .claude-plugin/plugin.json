@@ -1,6 +1,6 @@
 {
   "name": "jet-router",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "Experimental Claude Code effort router: fake and opt-in Jev shadow",
   "author": { "name": "jetsongdev" },
   "repository": "https://github.com/jetsongdev/jet-router",
@@ -82,6 +82,18 @@
       "title": "Send previous turn to Jev",
       "description": "With Jev cloud consent, also send the previous main turn as taskContext: the prompt's start and the assistant answer's end, 2,000 characters at most. The answer may contain code, paths or values from your session. Off sends the current prompt only.",
       "default": false
+    },
+    "lockServers": {
+      "type": "string",
+      "title": "Auto-lock MCP servers",
+      "description": "Comma-separated MCP server names as /mcp shows them. Calling a tool of these servers or reading one of their resources, also from a subagent, locks the conversation before the result arrives: its later prompts and previous turn are not sent to Jev until /jet-router unlock. Empty means none.",
+      "default": ""
+    },
+    "lockFolders": {
+      "type": "string",
+      "title": "Auto-lock folders",
+      "description": "Comma-separated folder names. A session started in such a folder or below it starts locked. Empty means none.",
+      "default": ""
     },
     "jevApiKey": {
       "type": "string",

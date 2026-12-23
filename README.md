@@ -88,6 +88,8 @@ Jev helper가 실행되는 머신에 Node 22+가 필요합니다. 플러그인�
 
 Jev 선택·전송 동의·키가 모두 있어야 분류합니다. 현재 프롬프트와 effort를 `api.typesafe.ai`로 보내며 API 비용이 발생할 수 있습니다. 전체 대화나 파일은 수집하지 않습니다. 데이터 처리 정책을 확인하고 민감한 입력 전에는 `/jet-router off` 또는 `/jet-router lock`을 사용하세요. off는 이미 보낸 요청을 회수하지 않습니다.
 
+운영 로그·DB를 조회하는 MCP 서버나 그런 작업을 하는 폴더를 `lockServers`·`lockFolders`에 적어 두면, 그 서버를 쓰거나 그 폴더에서 시작한 대화가 자동으로 잠기고 그 뒤의 입력은 Jev로 보내지 않습니다. 조회를 부탁한 입력 자체는 잠기기 전에 전송됩니다([자동 잠금](docs/usage.md#자동-잠금-0150)).
+
 응답 종료 후 다음과 같은 별도 요약이 나옵니다. 시간은 예시입니다.
 
 ```text
@@ -142,7 +144,7 @@ node "$JR/scripts/usage.mjs" report --html ~/jet-router-usage.html && open ~/jet
 
 ## 검증과 지원 범위
 
-Claude Code **2.1.283**에서 manifest와 오프라인 hook 테스트를 검증했습니다. Function hooks는 early access이며 다른 버전은 미검증입니다. Herdr와 SDD 문서는 실행에 필요하지 않습니다.
+Claude Code **2.1.283**에서 manifest와 오프라인 hook 테스트를 검증했습니다. Function hooks는 early access이며 다른 버전은 미검증입니다. 자동 잠금은 2.1.357에서 확인했습니다. Herdr와 SDD 문서는 실행에 필요하지 않습니다.
 
 Jev helper 실행과 개발 검증에는 Node 22+가 필요하며 의존성 설치·빌드가 필요하지 않습니다.
 
