@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { summary, status } from '../src/report.js';
+import { summary, status, sessionNotice, lockedNotice } from '../src/report.js';
+import { lockRules } from '../src/lock.js';
 
 const record = { original: 'high', forwarded: 'high', recommendation: 'low', reasonCode: 'shadow', latencyMs: 12 };
 
@@ -55,4 +56,53 @@ test('enforce summary marks a candidate held back by the probability gate', () =
 test('a recommendation equal to the current effort reads as keep, never as gated', () => {
   const same = { ...record, mode: 'enforce', provider: 'jev', reasonCode: 'unevaluated', recommendation: 'high', probability: 0.44 };
   assert.equal(summary(same, 'answer'), 'Jev.enforce(): high 유지 (44%) · 12ms');
+});
+
+test('Jev status shows why a session is locked automatically, or what auto-lock waits for', () => {
+  const rules = lockRules({ lockServers: 'ops-logs, mcp__ops-db__*', lockFolders: 'ops-notes' });
+  const jev = (lock, given = rules) => status('shadow', lock, undefined, 'jev', true, false, given);
+  assert.match(jev('query'), /\n수동 잠금: 꺼짐\n자동 잠금: 켜짐 — 운영 데이터 조회 · 풀기: \/jet-router unlock\n/);
+  assert.match(jev('folder'), /자동 잠금: 켜짐 — 자동 잠금 폴더에서 시작 · 풀기/);
+  assert.match(jev('fork'), /자동 잠금: 켜짐 — 다른 대화에서 갈라져 나옴/);
+  assert.match(jev('unreadable'), /자동 잠금: 켜짐 — 잠금 기록을 읽지 못함/);
+  assert.match(jev('checking'), /자동 잠금: 켜짐 — 잠금 기록 확인 중/);
+  assert.match(jev(null), /수동 잠금: 꺼짐\n자동 잠금: 대기 — 서버 ops-logs, ops-db · 폴더 ops-notes\n/);
+  assert.match(jev('manual'), /수동 잠금: 켜짐 — 분류 일시 정지\n자동 잠금: 대기 — 서버/);
+  assert.match(jev(true), /수동 잠금: 켜짐/);
+  assert.match(jev(null, lockRules({ lockServers: 'ops-logs' })), /자동 잠금: 대기 — 서버 ops-logs\n/);
+  assert.match(jev(null, lockRules({ lockFolders: 'ops-notes' })), /자동 잠금: 대기 — 폴더 ops-notes\n/);
+  assert.match(jev(null, lockRules({})), /자동 잠금: 설정 없음/);
+  assert.match(status('shadow', null, undefined, 'jev', true), /자동 잠금: 설정 없음/);
+  assert.match(jev('query'), /외부 전송: 중지\(동의됨\)/);
+});
+
+test('Jev status says when a lock could not be stored, on the line that is on', () => {
+  const unsaved = (lock, saved = true) => status('enforce', lock, undefined, 'jev', true, false, lockRules({}), saved);
+  assert.match(unsaved('query'), /자동 잠금: 켜짐 — 운영 데이터 조회 · 저장하지 못함\(다시 열면 풀릴 수 있음\) · 풀기: \/jet-router unlock/);
+  assert.match(unsaved('manual'), /수동 잠금: 켜짐 — 분류 일시 정지 · 저장하지 못함\(다시 열면 풀릴 수 있음\)\n자동 잠금: 설정 없음/);
+  assert.doesNotMatch(unsaved('query', false), /저장하지 못함/);
+  assert.doesNotMatch(unsaved(null), /저장하지 못함/);
+});
+
+test('fake status is the same text with or without auto-lock rules', () => {
+  const rules = lockRules({ lockServers: 'ops-logs', lockFolders: 'ops-notes' });
+  for (const lock of [null, false, true, 'manual']) {
+    for (const mode of ['off', 'shadow', 'enforce']) {
+      const plain = status(mode, lock, undefined, 'fake');
+      assert.equal(status(mode, lock, undefined, 'fake', false, false, rules), plain);
+      assert.doesNotMatch(plain, /자동 잠금/);
+    }
+  }
+});
+
+test('notices name the reason, and only a locked session changes the start notice', () => {
+  assert.equal(lockedNotice('query'), '이 세션은 잠겨 있어요(운영 데이터 조회) · 입력을 밖으로 보내지 않음 · 풀기: /jet-router unlock');
+  assert.equal(lockedNotice('fork'), '이 세션은 잠겨 있어요(다른 대화에서 갈라져 나옴) · 입력을 밖으로 보내지 않음 · 풀기: /jet-router unlock');
+  assert.equal(sessionNotice('enforce', 'jev', 'folder'), '세션 시작 · 적용(enforce) · Jev · 잠김(자동 잠금 폴더에서 시작) · 풀기: /jet-router unlock');
+  assert.equal(sessionNotice('shadow', 'jev', 'unreadable'), '세션 시작 · 관찰(shadow) · Jev · 잠김(잠금 기록을 읽지 못함) · 풀기: /jet-router unlock');
+  assert.equal(sessionNotice('off', 'jev', 'query'), sessionNotice('off', 'jev'));
+  for (const mode of ['off', 'shadow', 'enforce']) for (const provider of ['fake', 'jev']) {
+    assert.equal(sessionNotice(mode, provider, null), sessionNotice(mode, provider));
+  }
+  assert.equal(sessionNotice('shadow', 'jev'), '세션 시작 · 관찰(shadow) · Jev · 적용: /jet-router enforce');
 });

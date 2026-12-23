@@ -70,6 +70,17 @@ enforce activation. Cloud consent, vendor data retention, local serving choice, 
 budgets, benchmark corpus and quality gates remain open. Cold/warm resource
 measurements belong in P3/P5, not a documentation-only P0 assertion.
 
+## Conversation identity and the stored lock (0.15.0)
+
+Observed on Claude Code 2.1.356 and 2.1.357 with a local fake model, not against a live service.
+- `/clear`, `/resume` and `/branch` inside a running process raise no `session.start`; `classic.SessionStart` arrives instead (`source` is `clear`, `resume` or `fork`) with the new `session_id`, while `$.session.id()` may still answer the old one.
+- A new process raises both `session.start` and `classic.SessionStart` (`startup`, `resume` or `fork`) without waiting for each other. In a terminal `session.start` came first in all eight starts measured on 2.1.356 and 2.1.357, by at most a millisecond; with `claude -p` on 2.1.357 `classic.SessionStart` came first, 6 to 215 ms earlier. The plugin relies on neither order. `$.session.id()` already answers the new conversation then. `--fork-session` yields a new id and does not say which conversation it came from. `/compact` keeps the id (`source: compact`).
+- `$.store` is one file shared by concurrent sessions. It survives resume and forced exits. Concurrent writes were rarely refused (4 of 300, "Lock file is already being held") and a third try always succeeded; reads during writes were correct in 2,400 of 2,400 tries. A missing key reads `undefined`; a corrupt file rejects both `get` and `set`.
+- A subagent's MCP call reaches the same module's `tool.call` with `agentId`, while `$.session.id()` answers the main conversation's id.
+- `$` calls started without waiting inside a hook still run to the end after it returns. `on('tool.call', { tool: RegExp })` accepts a pattern built at run time, flag `i` included; a rule matching every tool disables the engine's background web fetch, so none is used.
+- `ReadMcpResourceTool` and `ReadMcpResourceDirTool` name the server in their input `server`, not in the tool name.
+- Tool names replace every character of a server name outside `[A-Za-z0-9_-]` with `_` and keep each one: `Ops (Prod) Data` gives `mcp__Ops__Prod__Data__q`. Only a name starting with `claude.ai ` has runs of `_` shortened: `claude.ai Ops (Prod) Data` gives `mcp__claude_ai_Ops_Prod_Data__q`. A run of `_` therefore matches any length.
+
 ## Reference implementation audit pins
 
 | Repository | Inspected SHA | License |

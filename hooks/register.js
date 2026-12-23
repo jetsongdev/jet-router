@@ -2,7 +2,8 @@ import { prepareRoutingRequest } from '../src/harness.js';
 import { parseDecision, EFFORTS, belowApplyProbability, policyCandidate } from '../src/policy.js';
 import { parseHelperResult, validJevKey, PROCESS_ENV, PROCESS_TIMEOUT_MS } from '../src/providers/jev.js';
 import { fakeProvider } from '../src/providers/fake.js';
-import { summary, status, sessionNotice } from '../src/report.js';
+import { summary, status, sessionNotice, lockedNotice, QUERY_LOCK_NOTICE, UNSAVED_NOTICE } from '../src/report.js';
+import { createLock, lockRules, readLock, recheckLock, saveLock, conversationId, currentConversation } from '../src/lock.js';
 import { usageRecord } from '../src/usage.js';
 import { reworkSignal, effortDirection } from '../src/signals.js';
 
@@ -25,7 +26,11 @@ export function registerRouter(on, classify, options = {}) {
   const random = typeof options.random === 'function' ? options.random : Math.random;
   const flight = { busy: false };
   let mode = 'off';
-  let locked = false;
+  // Only Jev sends anything out, so only it stores locks and locks by itself.
+  const sends = provider === 'jev';
+  const lock = createLock();
+  const rules = lockRules(sends ? options : {});
+  let inFolder = false;
   let pending;
   // A user submission that was queued and has not started its turn yet.
   let queuedUser = false;
@@ -49,7 +54,13 @@ export function registerRouter(on, classify, options = {}) {
 
   // shadow and enforce share classification; only enforce rewrites effort.
   function routing() {
-    return (mode === 'shadow' || mode === 'enforce') && !locked;
+    return (mode === 'shadow' || mode === 'enforce') && lock.reason === null;
+  }
+
+  // What is already decided stays while a lock record is being read; only
+  // sending waits for it.
+  function keeping() {
+    return (mode === 'shadow' || mode === 'enforce') && (lock.reason === null || lock.reason === 'checking');
   }
 
   function isActiveTurn(turnId, turn) {
@@ -72,12 +83,77 @@ export function registerRouter(on, classify, options = {}) {
   on('session.start', async ($, e, next) => {
     invalidate();
     mode = startMode(options);
-    locked = false;
+    lock.reason = sends ? 'checking' : null;
+    lock.started = true;
+    lock.first = sends ? conversationId($) : null;
     lastSummary = undefined;
     project = typeof e.cwd === 'string' ? e.cwd : null;
-    await $.command.register({ name: 'jet-router', description: 'Effort routing: observe (shadow) or apply per turn (enforce)',
-      argumentHint: 'status|shadow|enforce|off|lock|unlock|flag|report', immediate: true });
-    publish($, sessionNotice(mode, provider));
+    inFolder = rules.covers(e.cwd);
+    // Reading comes first so that it has started even if the registration throws.
+    await Promise.all([
+      sends ? readLock($, lock, inFolder ? 'folder' : null, lock.first) : null,
+      $.command.register({ name: 'jet-router', description: 'Effort routing: observe (shadow) or apply per turn (enforce)',
+        argumentHint: 'status|shadow|enforce|off|lock|unlock|flag|report', immediate: true }),
+    ]);
+    if (sends && lock.reason !== null) keepLock($, lock, mode, lock.session);
+    publish($, sessionNotice(mode, provider, lock.reason));
+    return next(e);
+  });
+
+  // /clear, /resume and /branch change the conversation without a session.start.
+  // The start of a process signals here too, right before or during its
+  // session.start: that is no change, only a forked conversation is noted.
+  on('classic.SessionStart', async ($, e, next) => {
+    if (sends && typeof e.session_id === 'string') {
+      const forked = e.source === 'fork' && rules.active;
+      if (!lock.started) {
+        if (forked) lock.forked = e.session_id;
+      } else if (e.source === 'startup' || e.session_id === (lock.session ?? await lock.first)) {
+        if (forked && e.session_id === await lock.first) {
+          lock.forked = e.session_id; // Read when the check of the record ends.
+          // Already checked, or not readable: 'unreadable' is not stored, 'fork' is.
+          if (lock.reason === null || lock.reason === 'unreadable') {
+            lock.reason = 'fork';
+            keepLock($, lock, mode, e.session_id);
+            invalidate();
+            announce($, mode, lockedNotice(lock.reason));
+          }
+        }
+      } else {
+        inFolder = rules.covers(e.cwd);
+        lock.left = lock.session;
+        // A manual lock follows the person until unlock, also through a
+        // conversation that has a lock of its own.
+        lock.manual ||= lock.reason === 'manual';
+        const unknown = lock.reason === 'checking' || lock.reason === 'unreadable';
+        if (e.source !== 'clear' && e.source !== 'resume' && lock.reason !== null) {
+          // A branch carries what the other conversation contains, and its lock.
+          lock.session = e.session_id;
+          if (unknown) lock.reason = 'fork';
+        } else await readLock($, lock, lock.manual ? 'manual' : inFolder ? 'folder' : unknown ? 'unreadable' : null, e.session_id);
+        // Another change may have come during the read.
+        if (lock.reason !== null && lock.session === e.session_id) {
+          keepLock($, lock, mode, e.session_id);
+          invalidate();
+          announce($, mode, lockedNotice(lock.reason));
+        }
+      }
+    }
+    return next(e);
+  });
+
+  // A conversation that calls a configured server is locked before the result
+  // arrives; the call itself is never held back.
+  if (rules.tools) on('tool.call', { tool: rules.tools }, ($, e, next) => {
+    if (rules.queries(e)) {
+      if (lock.reason === null || lock.reason === 'checking') {
+        lock.reason = 'query';
+        invalidate();
+        announce($, mode, QUERY_LOCK_NOTICE);
+      } else if (lock.reason === 'unreadable') lock.reason = 'query'; // Already announced.
+      lock.stored = null; // A lock queried again is stored again, also after its file was deleted.
+      keepLock($, lock, mode);
+    }
     return next(e);
   });
 
@@ -95,18 +171,24 @@ export function registerRouter(on, classify, options = {}) {
       mode = action;
     } else if (action === 'lock' || action === 'unlock') {
       invalidate();
-      locked = action === 'lock';
+      lock.reason = action === 'lock' ? 'manual' : null;
+      if (action === 'unlock') {
+        lock.forked = null;
+        lock.manual = false;
+      }
+      if (sends) keepLock($, lock, mode, action === 'lock' ? undefined : currentConversation($, lock));
     } else if (action !== 'status') {
       return { text: `사용법: /jet-router status|shadow|enforce|off|lock|unlock|flag\n${REPORT_USAGE}` };
     }
     try { $.ui.status(undefined); } catch { /* No interactive surface. */ }
-    return { text: status(mode, locked, lastSummary, provider, options.cloudConsent === true, sendContext) };
+    return { text: status(mode, lock.reason, lastSummary, provider, options.cloudConsent === true, sendContext, rules,
+      lock.reason !== null && lock.unsaved.has(lock.session)) };
   });
 
   on('prompt.submit', async ($, e, next) => {
     const user = ['composer', 'bridge'].includes(e.origin?.kind);
     const reason = skipReason(e, user);
-    const ambiguous = mode === 'off' || locked || reason !== undefined;
+    const ambiguous = mode === 'off' || lock.reason !== null || reason !== undefined;
     if (ambiguous) {
       for (const turn of turns.values()) invalidateTurn(turn);
     }
@@ -148,6 +230,7 @@ export function registerRouter(on, classify, options = {}) {
   }
 
   on('turn.start', ($, e, next) => {
+    if (sends && lock.reason !== null) keepLock($, lock, mode, currentConversation($, lock));
     // A late ticket belongs only to the turn that carries its text: a
     // notification turn or a skill expansion starting instead leaves it unused.
     const ticket = pending?.late && pending.text !== e.text ? undefined : pending;
@@ -173,11 +256,12 @@ export function registerRouter(on, classify, options = {}) {
   });
 
   on('turn.complete', async ($, e, next) => {
+    if (sends && lock.reason !== null) keepLock($, lock, mode, currentConversation($, lock));
     if (e.agentId !== undefined) {
       const bound = subagents.get(e.turnId);
       subagents.delete(e.turnId);
       const result = await next(e);
-      if (routing() && bound?.record && options.usageLog === true) {
+      if (keeping() && bound?.record && options.usageLog === true) {
         await recordUsage($, usageRecord({ project, model: baseModel(bound.stepModel), kind: 'subagent', record: bound.record,
           outcome: e.reason, durationMs: e.durationMs, usage: e.usage }));
       }
@@ -197,7 +281,7 @@ export function registerRouter(on, classify, options = {}) {
       if (sendContext && turns.get(e.turnId) === turn) {
         previous = routing() && !turn.silent && e.reason === 'answer' ? { prompt: turn.prompt, answer: e.answer } : undefined;
       }
-      if (routing() && turns.get(e.turnId) === turn && turn.record) {
+      if (keeping() && turns.get(e.turnId) === turn && turn.record) {
         lastSummary = summary(turn.record, e.reason);
         publish($, lastSummary);
         if (options.usageLog === true) {
@@ -250,7 +334,7 @@ export function registerRouter(on, classify, options = {}) {
 
   on('turn.step', async function* ($, e, next) {
     if (e.agentId !== undefined) {
-      const effort = routing() ? subagentEffort(e) : undefined;
+      const effort = keeping() ? subagentEffort(e) : undefined;
       return yield* next(effort ? { ...e, effort } : e);
     }
     if (!routing()) return yield* next(e);
@@ -285,6 +369,17 @@ export function registerRouter(on, classify, options = {}) {
       midTurnEffort: 'unknown',
       recommendation: 'keep', forwarded: effort, reasonCode: turn.valid ? 'correlation' : turn.reason, latencyMs: null };
     if (turn.valid && e.index === 0 && effort !== 'max' && effort !== 'unsupported') {
+      // The conversation may have changed without a signal, or its record been
+      // stored after it was read: make sure "open" still holds for this one.
+      if (sends) {
+        await recheckLock($, lock, inFolder ? 'folder' : null);
+        if (lock.reason !== null) {
+          keepLock($, lock, mode, lock.session);
+          invalidate();
+          announce($, mode, lockedNotice(lock.reason));
+        }
+      }
+      if (!isActiveTurn(e.turnId, turn)) return yield* next(e);
       const taskContext = sendContext ? contextText(previous) : null;
       const timer = new AbortController();
       const began = await $.clock.now();
@@ -447,6 +542,16 @@ async function recordUsage($, record) {
     });
     return result.exitCode === 0;
   } catch { return false; }
+}
+
+// Stores the lock without waiting, and says so once when it could not be kept.
+function keepLock($, lock, mode, id) {
+  saveLock($, lock, id).then(failed => { if (failed) announce($, mode, UNSAVED_NOTICE); });
+}
+
+// Quiet while off: nothing is sent then anyway.
+function announce($, mode, text) {
+  if (mode !== 'off') publish($, text);
 }
 
 function publish($, text) {
